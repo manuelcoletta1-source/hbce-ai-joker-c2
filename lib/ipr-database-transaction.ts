@@ -18,6 +18,7 @@ export type HbceTransactionState =
   | "ACTIVE"
   | "COMMITTED"
   | "ROLLED_BACK"
+  | "COMMIT_UNKNOWN"
   | "FAILED";
 
 export type HbceTransactionContext = {
@@ -61,7 +62,10 @@ export type HbceTransactionResult<T> = {
 export type HbceTransactionFailure = {
   ok: false;
   transactionId: string;
-  state: "ROLLED_BACK" | "FAILED";
+  state:
+    | "ROLLED_BACK"
+    | "COMMIT_UNKNOWN"
+    | "FAILED";
   startedAt: string;
   completedAt: string;
   durationMs: number;
@@ -204,6 +208,16 @@ function buildBeginStatement(
   const isolationLevel =
     options.isolationLevel ??
     DEFAULT_ISOLATION_LEVEL;
+
+  if (
+    isolationLevel !== "READ COMMITTED" &&
+    isolationLevel !== "REPEATABLE READ" &&
+    isolationLevel !== "SERIALIZABLE"
+  ) {
+    throw new Error(
+      "HBCE_TRANSACTION_INVALID_ISOLATION_LEVEL",
+    );
+  }
 
   const accessMode =
     options.readOnly
@@ -356,16 +370,24 @@ export async function withHbceDatabaseTransaction<T>(
   let client:
     PoolClient | null = null;
 
+  let transactionPool:
+    Pool | null = null;
+
   let state:
     HbceTransactionState =
       "NOT_STARTED";
 
-  try {
-    client =
-      await getPool().connect();
+  let commitAttempted = false;
+  let discardClient = false;
 
+  try {
     const beginStatement =
       buildBeginStatement(options);
+
+    transactionPool = getPool();
+
+    client =
+      await transactionPool.connect();
 
     await client.query(
       beginStatement,
@@ -413,9 +435,16 @@ export async function withHbceDatabaseTransaction<T>(
     const value =
       await operation(context);
 
-    await client.query(
-      "COMMIT",
-    );
+    commitAttempted = true;
+
+    const commitResult =
+      await client.query("COMMIT");
+
+    if (commitResult.command !== "COMMIT") {
+      throw new Error(
+        "HBCE_TRANSACTION_COMMIT_NOT_CONFIRMED",
+      );
+    }
 
     state =
       "COMMITTED";
@@ -443,14 +472,22 @@ export async function withHbceDatabaseTransaction<T>(
     let rollbackError:
       string | null = null;
 
-    if (
+    if (commitAttempted) {
+      state = "COMMIT_UNKNOWN";
+      discardClient = true;
+    } else if (
       client &&
       state === "ACTIVE"
     ) {
       try {
-        await client.query(
-          "ROLLBACK",
-        );
+        const rollbackResult =
+          await client.query("ROLLBACK");
+
+        if (rollbackResult.command !== "ROLLBACK") {
+          throw new Error(
+            "HBCE_TRANSACTION_ROLLBACK_NOT_CONFIRMED",
+          );
+        }
 
         state =
           "ROLLED_BACK";
@@ -464,10 +501,14 @@ export async function withHbceDatabaseTransaction<T>(
 
         state =
           "FAILED";
+
+        discardClient = true;
       }
     } else {
       state =
         "FAILED";
+
+      discardClient = client !== null;
     }
 
     const completedAt =
@@ -477,10 +518,11 @@ export async function withHbceDatabaseTransaction<T>(
       ok: false,
       transactionId,
       state:
-        state ===
-        "ROLLED_BACK"
-          ? "ROLLED_BACK"
-          : "FAILED",
+        state === "COMMIT_UNKNOWN"
+          ? "COMMIT_UNKNOWN"
+          : state === "ROLLED_BACK"
+            ? "ROLLED_BACK"
+            : "FAILED",
       startedAt,
       completedAt,
       durationMs:
@@ -493,7 +535,39 @@ export async function withHbceDatabaseTransaction<T>(
     };
   } finally {
     if (client) {
-      client.release();
+      try {
+        if (discardClient) {
+          client.release(true);
+        } else {
+          client.release();
+        }
+      } catch {
+        /*
+         * Cleanup failure must not overwrite an already
+         * established transaction outcome.
+         * Retire the affected pool from future use.
+         */
+        const affectedPool = transactionPool;
+
+        /*
+         * Retire only the pool that supplied this client.
+         * Never invalidate a replacement pool.
+         */
+        if (affectedPool && pool === affectedPool) {
+          pool = null;
+          try {
+            void Promise.resolve(
+              affectedPool.end()
+            ).catch(() => undefined);
+          } catch {
+            // Preserve the established transaction outcome.
+          }
+        }
+
+        console.error(
+          "HBCE_TRANSACTION_CLIENT_RELEASE_FAILED"
+        );
+      }
     }
   }
 }

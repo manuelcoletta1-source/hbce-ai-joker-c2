@@ -833,3 +833,108 @@ describe(
     );
   }
 );
+
+
+describe("enterprise recovery uncertainty boundary", () => {
+
+  it("Q14 does not expose uncertain COMMIT details", async () => {
+    mockExecuteRecovery.mockRejectedValueOnce(
+      new Error("HBCE_PASSWORD_RECOVERY_COMMIT_UNKNOWN")
+    );
+
+    const response = await POST(request({
+      humanIpr: HUMAN_IPR,
+      recoveryToken: VALID_TOKEN,
+      newPassword: STRONG_PASSWORD
+    }));
+
+    const payload = await response.json();
+
+    expect(response.status).toBe(401);
+
+    expect(payload).toMatchObject({
+      ok: false,
+      authenticated: false,
+      authorized: false,
+      reason: "IPR_PASSWORD_RECOVERY_FAILED",
+      automaticRetryAllowed: false,
+      noMutationConfirmed: false,
+      sessionCreated: false,
+      automaticLogin: false
+    });
+
+    expect(JSON.stringify(payload))
+      .not.toContain("COMMIT_UNKNOWN");
+
+    expect(JSON.stringify(payload))
+      .not.toContain(VALID_TOKEN);
+
+    expect(JSON.stringify(payload))
+      .not.toContain(STRONG_PASSWORD);
+
+    expect(mockExecuteRecovery)
+      .toHaveBeenCalledTimes(1);
+  });
+
+  it("Q15 preserves the uniform anti-enumeration response", async () => {
+    const responses = [];
+
+    for (const reason of [
+      "HBCE_PASSWORD_RECOVERY_TRANSACTION_FAILED",
+      "HBCE_PASSWORD_RECOVERY_COMMIT_UNKNOWN"
+    ]) {
+      mockExecuteRecovery.mockRejectedValueOnce(
+        new Error(reason)
+      );
+
+      const response = await POST(request({
+        humanIpr: HUMAN_IPR,
+        recoveryToken: VALID_TOKEN,
+        newPassword: STRONG_PASSWORD
+      }));
+
+      responses.push({
+        status: response.status,
+        payload: await response.json()
+      });
+    }
+
+    expect(responses[0]).toEqual(responses[1]);
+
+    expect(responses[0].status).toBe(401);
+
+    expect(mockExecuteRecovery)
+      .toHaveBeenCalledTimes(2);
+  });
+
+  it("Q16 fails closed when failure governance is unavailable", async () => {
+    mockExecuteRecovery.mockRejectedValueOnce(
+      new Error("HBCE_PASSWORD_RECOVERY_COMMIT_UNKNOWN")
+    );
+
+    mockRecordRecoveryFailure.mockRejectedValueOnce(
+      new Error("GOVERNANCE_UNAVAILABLE")
+    );
+
+    const response = await POST(request({
+      humanIpr: HUMAN_IPR,
+      recoveryToken: VALID_TOKEN,
+      newPassword: STRONG_PASSWORD
+    }));
+
+    const payload = await response.json();
+
+    expect(response.status).toBe(503);
+
+    expect(payload).toMatchObject({
+      ok: false,
+      automaticRetryAllowed: false,
+      noMutationConfirmed: false,
+      authenticated: false,
+      sessionCreated: false
+    });
+
+    expect(mockExecuteRecovery)
+      .toHaveBeenCalledTimes(1);
+  });
+});

@@ -439,8 +439,30 @@ beforeEach(() => {
         }
 
         /*
-         * BEGIN / COMMIT / ROLLBACK / SET LOCAL.
+         * PostgreSQL transaction command acknowledgement.
+         * A successful COMMIT must return its command tag.
          */
+        if (normalized === "COMMIT") {
+          return {
+            ...queryResult(),
+            command: "COMMIT"
+          };
+        }
+
+        if (normalized === "ROLLBACK") {
+          return {
+            ...queryResult(),
+            command: "ROLLBACK"
+          };
+        }
+
+        if (normalized.startsWith("BEGIN ")) {
+          return {
+            ...queryResult(),
+            command: "BEGIN"
+          };
+        }
+
         return queryResult();
       }
     );
@@ -973,3 +995,93 @@ describe(
     );
   }
 );
+
+describe("HBCE recovery commit uncertainty", () => {
+
+  it("Q01 clears volatile state when COMMIT acknowledgement is lost", async () => {
+    const original =
+      mockClientQuery.getMockImplementation();
+
+    expect(original).toBeDefined();
+
+    mockClientQuery.mockImplementation(
+      async (sql: unknown, parameters: readonly unknown[] = []) => {
+        if (normalizeSql(sql) === "COMMIT") {
+          throw new Error("HBCE_TEST_COMMIT_RESPONSE_LOST");
+        }
+
+        return original!(sql, parameters);
+      }
+    );
+
+    await expect(
+      executeIprPasswordRecovery({
+        humanIpr: HUMAN_IPR,
+        recoveryToken: RECOVERY_TOKEN,
+        newPassword: NEW_PASSWORD
+      })
+    ).rejects.toThrow(
+      "HBCE_PASSWORD_RECOVERY_COMMIT_UNKNOWN"
+    );
+
+    expect(
+      mockSynchronizeProcessFallback
+    ).not.toHaveBeenCalled();
+
+    expect(
+      mockClearProcessStore
+    ).toHaveBeenCalledTimes(1);
+
+    const calls = getSqlCalls();
+
+    expect(
+      calls.filter(sql => sql === "COMMIT")
+    ).toHaveLength(1);
+
+    expect(
+      calls.filter(sql => sql.startsWith("BEGIN "))
+    ).toHaveLength(1);
+  });
+
+  it("Q02 denies recovery when COMMIT acknowledgement is invalid", async () => {
+    const original =
+      mockClientQuery.getMockImplementation();
+
+    expect(original).toBeDefined();
+
+    mockClientQuery.mockImplementation(
+      async (sql: unknown, parameters: readonly unknown[] = []) => {
+        if (normalizeSql(sql) === "COMMIT") {
+          return {
+            ...queryResult(),
+            command: ""
+          };
+        }
+
+        return original!(sql, parameters);
+      }
+    );
+
+    await expect(
+      executeIprPasswordRecovery({
+        humanIpr: HUMAN_IPR,
+        recoveryToken: RECOVERY_TOKEN,
+        newPassword: NEW_PASSWORD
+      })
+    ).rejects.toThrow(
+      "HBCE_PASSWORD_RECOVERY_COMMIT_UNKNOWN"
+    );
+
+    expect(
+      mockSynchronizeProcessFallback
+    ).not.toHaveBeenCalled();
+
+    expect(
+      mockClearProcessStore
+    ).toHaveBeenCalledTimes(1);
+
+    expect(
+      getSqlCalls().filter(sql => sql === "COMMIT")
+    ).toHaveLength(1);
+  });
+});

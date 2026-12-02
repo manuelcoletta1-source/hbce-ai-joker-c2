@@ -224,6 +224,17 @@ function errorResponse(
 
       detail,
 
+      /*
+       * A public error is not proof that no database
+       * mutation occurred. Never retry recovery
+       * automatically after an uncertain outcome.
+       */
+      automaticRetryAllowed:
+        false,
+
+      noMutationConfirmed:
+        false,
+
       sessionCreated:
         false,
 

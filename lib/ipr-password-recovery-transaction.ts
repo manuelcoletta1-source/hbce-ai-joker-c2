@@ -645,6 +645,20 @@ export async function executeIprPasswordRecovery(
     );
 
   if (!transaction.ok) {
+    if (transaction.state === "COMMIT_UNKNOWN") {
+      /*
+       * Persistent outcome is uncertain.
+       * Never synchronize unconfirmed credentials.
+       * Remove potentially stale local authentication state.
+       * No automatic retry or rollback claim.
+       */
+      clearProcessIprAuthStore();
+
+      throw new Error(
+        "HBCE_PASSWORD_RECOVERY_COMMIT_UNKNOWN"
+      );
+    }
+
     throw new Error(
       "HBCE_PASSWORD_RECOVERY_TRANSACTION_FAILED"
     );
