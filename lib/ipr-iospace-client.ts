@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { getVercelOidcToken } from "@vercel/oidc";
 
 async function requestIospaceHandoff(
-  handoff: unknown
+  handoff: unknown,
+  operation: "consume" | "authority" = "consume"
 ) {
   if (
     process.env.HBCE_IOSPACE_PREVIEW !== "1" ||
@@ -70,14 +71,14 @@ async function requestIospaceHandoff(
 
   if (
     url.hostname !==
-      "hbce-ipr-onboarding-h00tze4vz-manuels-projects-17e58d36.vercel.app"
+      "hbce-ipr-onboarding-aku3gqmet-manuels-projects-17e58d36.vercel.app"
   ) {
     throw new Error("IOSPACE_TRUSTED_DESTINATION_INVALID");
   }
 
   const response = await fetch(
     new URL(
-      "/api/internal/iospace/consume",
+      `/api/internal/iospace/${operation}`,
       url
     ),
     {
@@ -185,4 +186,54 @@ export async function consumeIospaceHandoff(
       .update(JSON.stringify(result))
       .digest("hex")
   };
+}
+
+
+export type IospaceAuthorityBinding = {
+  humanIpr: string;
+  handoffId: string;
+  consumptionId: string;
+  certificate05Id: string;
+  certificate06Id: string;
+  handoffSha256: string;
+};
+
+export async function verifyIospaceAuthority(
+  binding: IospaceAuthorityBinding,
+  certificate05Sha256: string
+): Promise<boolean> {
+  try {
+    const response = await requestIospaceHandoff(
+      binding,
+      "authority"
+    );
+
+    if (
+      response.status !== 200 ||
+      !response.headers.get("content-type")
+        ?.includes("application/json")
+    ) return false;
+
+    const r = await response.json();
+
+    return (
+      r.status === "IOSPACE_AUTHORITY_VERIFIED" &&
+      r.authority_verified === true &&
+      r.human_ipr === binding.humanIpr &&
+      r.handoff_id === binding.handoffId &&
+      r.consumption_id === binding.consumptionId &&
+      r.certificate05_id === binding.certificate05Id &&
+      r.certificate06_id === binding.certificate06Id &&
+      r.payload_sha256 === binding.handoffSha256 &&
+      /^[a-f0-9]{64}$/.test(certificate05Sha256) &&
+      r.certificate05_sha256 === certificate05Sha256 &&
+      r.scope === "JOKER_C2_ACCESS" &&
+      r.runtime_ipr === "IPR-AI-0001" &&
+      r.runtime_activation === false &&
+      r.legalCertification === false
+    );
+
+  } catch {
+    return false;
+  }
 }
