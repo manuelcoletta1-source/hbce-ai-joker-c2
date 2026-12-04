@@ -103,6 +103,52 @@ export async function verifyPersistentIospaceAuthority(
         p.membershipId
     ) return false;
 
+    if (
+      typeof p.subscriptionId !== "string" ||
+      !/^HBCE-SUBSCRIPTION-[A-F0-9]{32}$/.test(
+        p.subscriptionId
+      )
+    ) return false;
+
+    const subscriptionId = p.subscriptionId;
+
+    const subscription =
+      await queryHbceDatabaseWithoutSchemaInitialization<{
+        subscription_id: string;
+      }>(`
+        SELECT subscription_id
+        FROM subscriptions
+        WHERE subscription_id = $1
+          AND tenant_id = $2
+          AND workspace_id = $3
+          AND status = 'ACTIVE'
+          AND tier = 'IPR'
+          AND billing_mode = 'INTERNAL_R_AND_D'
+          AND starts_at <= statement_timestamp()
+          AND (
+            ends_at IS NULL OR
+            ends_at > statement_timestamp()
+          )
+          AND evt_required = true
+          AND opc_required = true
+          AND audit_required = true
+          AND model_usage_logging_required = true
+          AND legal_certification = false
+        LIMIT 2
+      `, [
+        subscriptionId,
+        row.tenant_id,
+        row.workspace_id
+      ]);
+
+    if (
+      !subscription.ok ||
+      subscription.status !== "AVAILABLE" ||
+      subscription.rows.length !== 1 ||
+      subscription.rows[0].subscription_id !==
+        subscriptionId
+    ) return false;
+
     return await verifyIospaceAuthority({
       humanIpr,
       handoffId: p.handoffId,
