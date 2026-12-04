@@ -46,7 +46,25 @@ export async function POST(req: NextRequest) {
     return passed
       ? reply("IOSPACE_TRANSPORT_PASS", 200)
       : reply("IOSPACE_TRANSPORT_NOT_QUALIFIED", 502);
-  } catch {
-    return reply("IOSPACE_TRANSPORT_UNAVAILABLE", 503);
+  } catch (error) {
+    const allowed = new Set([
+      "IOSPACE_NOT_AUTHORIZED",
+      "IOSPACE_NOT_CONFIGURED",
+      "IOSPACE_ORIGIN_INVALID",
+      "IOSPACE_OIDC_NOT_AVAILABLE",
+      "IOSPACE_TRUSTED_DESTINATION_INVALID",
+      "IOSPACE_REMOTE_REDIRECT",
+      "IOSPACE_REMOTE_NON_JSON"
+    ]);
+
+    const message = error instanceof Error
+      ? error.message
+      : "";
+
+    const status = allowed.has(message)
+      ? message
+      : "IOSPACE_TRANSPORT_UNAVAILABLE";
+
+    return reply(status, 503);
   }
 }

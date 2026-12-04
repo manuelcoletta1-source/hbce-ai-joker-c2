@@ -78,16 +78,31 @@ async function requestIospaceHandoff(
       },
       body,
       cache: "no-store",
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(10000)
     }
   );
+
+  if (
+    response.status >= 300 &&
+    response.status < 400
+  ) {
+    throw new Error("IOSPACE_REMOTE_REDIRECT");
+  }
 
   return response;
 }
 
 export async function probeIospaceTransport() {
   const response = await requestIospaceHandoff({});
+
+  if (
+    !response.headers.get("content-type")
+      ?.includes("application/json")
+  ) {
+    throw new Error("IOSPACE_REMOTE_NON_JSON");
+  }
+
   const result = await response.json();
 
   return (
