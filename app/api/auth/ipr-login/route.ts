@@ -1,4 +1,8 @@
 import {
+  verifyIospaceAuthority
+} from "@/lib/ipr-iospace-client";
+
+import {
   verifyPersistentIospaceAuthority
 } from "@/lib/ipr-iospace-authority";
 
@@ -1230,7 +1234,8 @@ async function handleSetPassword(
 ) {
   if (
     process.env.HBCE_IOSPACE_PREVIEW !== "1" ||
-    process.env.VERCEL_ENV === "production"
+    process.env.VERCEL_ENV !== "preview" ||
+    process.env.HBCE_IOSPACE_PERSONAL_PILOT !== "1"
   ) {
     return buildErrorResponse(
       503,
@@ -1331,6 +1336,28 @@ async function handleSetPassword(
       403,
       "IOSPACE_SUBJECT_MISMATCH",
       "Subject binding failed."
+    );
+  }
+
+  const certificate05Sha256 =
+    body.iprHandoff.payload.certificate05Sha256;
+
+  if (
+    typeof certificate05Sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(certificate05Sha256) ||
+    !await verifyIospaceAuthority({
+      humanIpr,
+      handoffId: authority.handoff_id,
+      consumptionId: authority.consumption_id,
+      certificate05Id: authority.certificate05_id,
+      certificate06Id: authority.certificate06_id,
+      handoffSha256: authority.payload_sha256
+    }, certificate05Sha256)
+  ) {
+    return buildErrorResponse(
+      403,
+      "IOSPACE_LIVE_AUTHORITY_DENIED",
+      "Persistent authority verification failed."
     );
   }
 
@@ -1597,12 +1624,12 @@ async function handleSetPassword(
             $1,$8,$9,$2,$3,
             'BIOLOGICAL_SUBJECT',
             $4,'CERTIFICATE_05_OPERATIONAL',
-            'ACTIVE','[]'::jsonb,$5,
-            'ACCESS_DENIED',
-            'NO_ACCESS_SCOPE',
-            'IPR_ACCOUNT_AUTHENTICATED',
-            'MATRIX_LIMITED',
-            'RUNTIME_ONLY',
+            'ACTIVE','["JOKER_C2_ACCESS"]'::jsonb,$5,
+            'ACCESS_GRANTED',
+            'JOKER_C2_ACCESS',
+            'IPR_VERIFIED_BIOLOGICAL_SUBJECT',
+            'MATRIX_ACTIVE',
+            'IPR_BOUND',
             'HBCE_IOSPACE_V1',
             $6,now(),now(),$7::jsonb,false
           )
@@ -1664,7 +1691,7 @@ async function handleSetPassword(
     workspaceId,
     membershipId,
     scopeProvisioned: true,
-    reason: "IOSPACE_ACCOUNT_CREATED_AUTHORITY_PENDING",
+    reason: "IOSPACE_PERSONAL_ACCOUNT_CREATED_LOGIN_REQUIRED",
     runtimeActivation: false,
     legalCertification: false
   }, {

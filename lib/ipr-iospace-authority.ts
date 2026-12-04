@@ -27,6 +27,7 @@ export async function verifyPersistentIospaceAuthority(
     if (
       process.env.VERCEL_ENV !== "preview" ||
       process.env.HBCE_IOSPACE_PREVIEW !== "1" ||
+      process.env.HBCE_IOSPACE_PERSONAL_PILOT !== "1" ||
       !/^IPR-[A-Z0-9]{12,80}$/.test(humanIpr)
     ) return false;
 
