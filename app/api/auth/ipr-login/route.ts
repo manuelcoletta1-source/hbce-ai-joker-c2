@@ -1333,6 +1333,23 @@ async function handleSetPassword(
       .slice(0, 24)
       .toUpperCase();
 
+  const scopeDigest = createHash("sha256")
+    .update("HBCE-IOSPACE-PERSONAL-v1:" + humanIpr)
+    .digest("hex")
+    .slice(0, 32);
+
+  const tenantId =
+    "HBCE-PERSONAL-" + scopeDigest.toUpperCase();
+
+  const workspaceId =
+    "HBCE-WORKSPACE-" + scopeDigest.toUpperCase();
+
+  const membershipId =
+    "HBCE-MEMBER-" + scopeDigest.toUpperCase();
+
+  const tenantSlug =
+    "ipr-" + scopeDigest;
+
   const evidence = JSON.stringify({
     source: "HBCE_IOSPACE_V1",
     consumptionId: authority.consumption_id,
@@ -1340,6 +1357,10 @@ async function handleSetPassword(
     certificate05Id: authority.certificate05_id,
     certificate06Id: authority.certificate06_id,
     handoffSha256: authority.payload_sha256,
+    tenantId,
+    workspaceId,
+    membershipId,
+    scopeType: "PERSONAL_R_AND_D",
     runtimeActivation: false,
     legalCertification: false
   });
@@ -1408,6 +1429,91 @@ async function handleSetPassword(
           throw new Error("IPR_CREDENTIAL_CONFLICT");
         }
 
+        const tenant = await query(`
+          INSERT INTO saas_tenants (
+            tenant_id,
+            tenant_slug,
+            name,
+            status,
+            plan,
+            metadata,
+            legal_certification
+          )
+          VALUES (
+            $1,$2,$3,'ACTIVE',
+            'INTERNAL_R_AND_D',
+            $4::jsonb,false
+          )
+          ON CONFLICT DO NOTHING
+          RETURNING tenant_id
+        `, [
+          tenantId,
+          tenantSlug,
+          "HBCE Personal " + humanIpr,
+          evidence
+        ]);
+
+        if (tenant.rows.length !== 1) {
+          throw new Error("IOSPACE_TENANT_CONFLICT");
+        }
+
+        const workspace = await query(`
+          INSERT INTO saas_workspaces (
+            workspace_id,
+            tenant_id,
+            workspace_slug,
+            name,
+            status,
+            metadata,
+            legal_certification
+          )
+          VALUES (
+            $1,$2,'personal',
+            'JOKER-C2 Personal',
+            'ACTIVE',$3::jsonb,false
+          )
+          ON CONFLICT DO NOTHING
+          RETURNING workspace_id
+        `, [
+          workspaceId,
+          tenantId,
+          evidence
+        ]);
+
+        if (workspace.rows.length !== 1) {
+          throw new Error("IOSPACE_WORKSPACE_CONFLICT");
+        }
+
+        const membership = await query(`
+          INSERT INTO saas_workspace_memberships (
+            membership_id,
+            tenant_id,
+            workspace_id,
+            human_ipr,
+            role,
+            status,
+            metadata,
+            legal_certification
+          )
+          VALUES (
+            $1,$2,$3,$4,
+            'OPERATOR','ACTIVE',
+            $5::jsonb,false
+          )
+          ON CONFLICT DO NOTHING
+          RETURNING membership_id
+        `, [
+          membershipId,
+          tenantId,
+          workspaceId,
+          humanIpr,
+          evidence
+        ]);
+
+        if (membership.rows.length !== 1) {
+          throw new Error("IOSPACE_MEMBERSHIP_CONFLICT");
+        }
+
         const profile = await query(`
           INSERT INTO ipr_account_profiles (
             human_ipr,
@@ -1434,7 +1540,7 @@ async function handleSetPassword(
             legal_certification
           )
           VALUES (
-            $1,NULL,NULL,$2,$3,
+            $1,$8,$9,$2,$3,
             'BIOLOGICAL_SUBJECT',
             $4,'CERTIFICATE_05_OPERATIONAL',
             'ACTIVE','[]'::jsonb,$5,
@@ -1460,14 +1566,22 @@ async function handleSetPassword(
                   .certificate05Sha256
               : null,
           authority.payload_sha256,
-          evidence
+          evidence,
+          tenantId,
+          workspaceId
         ]);
 
         if (profile.rows.length !== 1) {
           throw new Error("IPR_PROFILE_CONFLICT");
         }
 
-        return { humanIpr, accountId };
+        return {
+          humanIpr,
+          accountId,
+          tenantId,
+          workspaceId,
+          membershipId
+        };
       },
       {
         isolationLevel: "SERIALIZABLE",
@@ -1492,6 +1606,10 @@ async function handleSetPassword(
     accountCreated: true,
     humanIpr,
     accountId,
+    tenantId,
+    workspaceId,
+    membershipId,
+    scopeProvisioned: true,
     reason: "IOSPACE_ACCOUNT_CREATED_AUTHORITY_PENDING",
     runtimeActivation: false,
     legalCertification: false
