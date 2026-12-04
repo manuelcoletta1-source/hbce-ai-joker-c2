@@ -1,0 +1,124 @@
+import { createHash } from "node:crypto";
+
+export async function consumeIospaceHandoff(
+  handoff: unknown
+) {
+  if (
+    process.env.HBCE_IOSPACE_PREVIEW !== "1" ||
+    process.env.VERCEL_ENV === "production"
+  ) {
+    throw new Error("IOSPACE_NOT_AUTHORIZED");
+  }
+
+  const origin =
+    process.env.HBCE_IOSPACE_ONBOARDING_ORIGIN;
+
+  const secret =
+    process.env.HBCE_IOSPACE_BRIDGE_SECRET;
+
+  if (
+    !origin ||
+    !secret ||
+    secret.length < 64
+  ) {
+    throw new Error("IOSPACE_NOT_CONFIGURED");
+  }
+
+  const url = new URL(origin);
+
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error("IOSPACE_ORIGIN_INVALID");
+  }
+
+  if (!handoff || typeof handoff !== "object") {
+    throw new Error("IOSPACE_HANDOFF_REQUIRED");
+  }
+
+  const body = JSON.stringify(handoff);
+
+  if (Buffer.byteLength(body) > 32768) {
+    throw new Error("IOSPACE_HANDOFF_TOO_LARGE");
+  }
+
+  const response = await fetch(
+    new URL(
+      "/api/internal/iospace/consume",
+      url
+    ),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-hbce-iospace-secret": secret
+      },
+      body,
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(10000)
+    }
+  );
+
+  if (response.status !== 200) {
+    throw new Error("IOSPACE_CONSUMPTION_DENIED");
+  }
+
+  const result = await response.json();
+
+  if (
+    result.status !== "IOSPACE_CONSUMED" ||
+    result.runtime_ipr !== "IPR-AI-0001" ||
+    result.scope !== "JOKER_C2_ACCESS" ||
+    result.runtime_activation !== false ||
+    result.legalCertification !== false ||
+    typeof result.human_ipr !== "string" ||
+    !/^IPR-[A-Z0-9]{12,80}$/.test(
+      result.human_ipr
+    ) ||
+    typeof result.consumption_id !== "string" ||
+    typeof result.payload_sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(
+      result.payload_sha256
+    )
+  ) {
+    throw new Error("IOSPACE_RESPONSE_INVALID");
+  }
+
+  const supplied = handoff as {
+    payload?: {
+      humanIpr?: string;
+      handoffId?: string;
+      certificate05Id?: string;
+      certificate06Id?: string;
+    };
+    payloadSha256?: string;
+  };
+
+  if (
+    result.human_ipr !==
+      supplied.payload?.humanIpr ||
+    result.handoff_id !==
+      supplied.payload?.handoffId ||
+    result.certificate05_id !==
+      supplied.payload?.certificate05Id ||
+    result.certificate06_id !==
+      supplied.payload?.certificate06Id ||
+    result.payload_sha256 !==
+      supplied.payloadSha256
+  ) {
+    throw new Error("IOSPACE_BINDING_INVALID");
+  }
+
+  return {
+    ...result,
+    response_sha256: createHash("sha256")
+      .update(JSON.stringify(result))
+      .digest("hex")
+  };
+}
