@@ -1,3 +1,7 @@
+import {
+  verifyPersistentIospaceAuthority
+} from "@/lib/ipr-iospace-authority";
+
 import { NextRequest, NextResponse } from "next/server";
 
 
@@ -370,7 +374,14 @@ export async function GET(req: NextRequest) {
   const touchedProfile =
     (await accountStore.touchLoginAsync(session.humanIpr)) || accountProfile;
 
-  const authorized = hasCompleteJokerAuthority(touchedProfile);
+  const authorized =
+    hasCompleteJokerAuthority(touchedProfile) &&
+    (
+      process.env.HBCE_IOSPACE_PREVIEW !== "1" ||
+      await verifyPersistentIospaceAuthority(
+        touchedProfile.humanIpr
+      )
+    );
 
 
   const publicSession = getPublicSessionFromStoredSession(session);

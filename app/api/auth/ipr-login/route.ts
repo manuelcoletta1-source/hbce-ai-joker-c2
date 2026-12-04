@@ -1,4 +1,8 @@
 import {
+  verifyPersistentIospaceAuthority
+} from "@/lib/ipr-iospace-authority";
+
+import {
   createHash,
   randomBytes,
   scryptSync,
@@ -1132,7 +1136,14 @@ RETURNING human_ipr
   const touchedProfile =
     (await accountStore.touchLoginAsync(humanIpr)) || accountProfile;
 
-  const authorized = hasCompleteJokerAuthority(touchedProfile);
+  const authorized =
+    hasCompleteJokerAuthority(touchedProfile) &&
+    (
+      process.env.HBCE_IOSPACE_PREVIEW !== "1" ||
+      await verifyPersistentIospaceAuthority(
+        touchedProfile.humanIpr
+      )
+    );
 
   const session = await createAuthenticatedSession({
     req,
@@ -1767,7 +1778,14 @@ async function handleLogin(
   const touchedProfile =
     (await accountStore.touchLoginAsync(humanIpr)) || accountProfile;
 
-  const authorized = hasCompleteJokerAuthority(touchedProfile);
+  const authorized =
+    hasCompleteJokerAuthority(touchedProfile) &&
+    (
+      process.env.HBCE_IOSPACE_PREVIEW !== "1" ||
+      await verifyPersistentIospaceAuthority(
+        touchedProfile.humanIpr
+      )
+    );
 
   const session = await createAuthenticatedSession({
     req,
