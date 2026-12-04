@@ -21,7 +21,7 @@ const INITIAL_API_STATE: ApiState = {
   receivedAt: null
 };
 
-const HUMAN_IPR_CANONICAL = "IPR-88505FE91013DCFE97C56ED1";
+
 
 const PAGE_BOUNDARY =
   "This page creates or verifies an HBCE IPR account session for AI JOKER-C2. SET_PASSWORD creates the password only after a verified HBCE IPR handoff. LOGIN verifies an existing password. The page does not issue official identity, does not replace CIE, SPID, EUDI Wallet, passport, codice fiscale or eIDAS qualified trust services, and does not create legal certification.";
@@ -90,6 +90,7 @@ function extractBoolean(value: unknown, path: string[]): boolean | null {
 
 function extractHumanIprFromHandoff(value: unknown): string | null {
   return (
+    extractString(value, ["payload", "humanIpr"]) ||
     extractString(value, ["subject", "ipr"]) ||
     extractString(value, ["humanIpr"]) ||
     extractString(value, ["human_ipr"]) ||
@@ -315,13 +316,13 @@ function isAuthenticated(payload: unknown): boolean {
 export default function HbceJokerLoginPage() {
   const [mode, setMode] = useState<LoginMode>("LOGIN");
 
-  const [createHumanIpr, setCreateHumanIpr] = useState(HUMAN_IPR_CANONICAL);
+  const [createHumanIpr, setCreateHumanIpr] = useState("");
   const [createPassword, setCreatePassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [handoffText, setHandoffText] = useState("");
   const [handoffLoaded, setHandoffLoaded] = useState(false);
 
-  const [loginHumanIpr, setLoginHumanIpr] = useState(HUMAN_IPR_CANONICAL);
+  const [loginHumanIpr, setLoginHumanIpr] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
 
   const [deviceLabel, setDeviceLabel] = useState("JOKER-C2 login device");
@@ -411,30 +412,63 @@ export default function HbceJokerLoginPage() {
   }, []);
 
   useEffect(() => {
-    const handoff = findHandoffFromUrl() || findHandoffFromStorage();
-
-    if (handoff) {
-      setHandoffText(JSON.stringify(handoff, null, 2));
-      setHandoffLoaded(true);
-
-      const ipr = extractHumanIprFromHandoff(handoff);
-
-      if (ipr) {
-        const normalized = normalizeHumanIpr(ipr);
-        setCreateHumanIpr(normalized);
-        setLoginHumanIpr(normalized);
-      }
-    } else {
-      const ipr = findHumanIprFromUrl();
-
-      if (ipr) {
-        setCreateHumanIpr(ipr);
-        setLoginHumanIpr(ipr);
-      }
-    }
-
     void runSessionCheck();
   }, [runSessionCheck]);
+
+  async function loadIospaceFile(file: File | null) {
+    setHandoffText("");
+    setHandoffLoaded(false);
+    setCreateHumanIpr("");
+
+    if (!file) return;
+
+    try {
+      if (file.size < 1 || file.size > 32768) {
+        throw new Error("INVALID_FILE_SIZE");
+      }
+
+      const handoff: unknown =
+        JSON.parse(await file.text());
+
+      const protocol = extractString(
+        handoff, ["payload", "protocol"]
+      );
+
+      const ipr =
+        extractHumanIprFromHandoff(handoff);
+
+      const expiresAt = extractString(
+        handoff, ["payload", "expiresAt"]
+      );
+
+      if (
+        protocol !== "HBCE-IPR-IOSPACE-v1" ||
+        !ipr ||
+        !/^IPR-[A-Z0-9]{12,80}$/.test(ipr) ||
+        !expiresAt ||
+        !Number.isFinite(Date.parse(expiresAt)) ||
+        Date.parse(expiresAt) <= Date.now()
+      ) {
+        throw new Error("IOSPACE_FILE_INVALID_OR_EXPIRED");
+      }
+
+      setHandoffText(JSON.stringify(handoff));
+      setHandoffLoaded(true);
+      setCreateHumanIpr(ipr);
+      setLoginHumanIpr(ipr);
+      setMode("SET_PASSWORD");
+      setLoginState(INITIAL_API_STATE);
+
+    } catch {
+      setLoginState({
+        status: "ERROR",
+        httpStatus: null,
+        payload: null,
+        error: "IOSPACE file invalid or expired.",
+        receivedAt: nowIso()
+      });
+    }
+  }
 
   const submitCreatePassword = useCallback(async () => {
     const normalizedHumanIpr = normalizeHumanIpr(createHumanIpr);
@@ -552,7 +586,11 @@ export default function HbceJokerLoginPage() {
 
       if (response.ok) {
         setLoginHumanIpr(normalizedHumanIpr);
-        setLoginPassword(createPassword);
+        setCreatePassword("");
+        setConfirmPassword("");
+        setHandoffText("");
+        setHandoffLoaded(false);
+        setMode("LOGIN");
         await runSessionCheck();
       }
     } catch (error) {
@@ -757,11 +795,27 @@ export default function HbceJokerLoginPage() {
                 fontSize: "14px"
               }}
             >
-              Use this only after verified IPR onboarding. It creates or updates
-              the password linked to the verified Human IPR account.
+              Load the signed IOSPACE transfer issued after Gate 06.
+              Existing passwords cannot be overwritten.
+              Server verification is required.
             </p>
 
             <div style={{ display: "grid", gap: "14px" }}>
+              <label style={labelStyle}>
+                IOSPACE transfer file
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  disabled={loginState.status === "LOADING"}
+                  onChange={event => {
+                    void loadIospaceFile(
+                      event.target.files?.[0] ?? null
+                    );
+                  }}
+                  style={inputStyle}
+                />
+              </label>
+
               <label style={labelStyle}>
                 Human IPR
                 <input
@@ -833,7 +887,7 @@ export default function HbceJokerLoginPage() {
                       ? "detected"
                       : "not detected"}
                   </li>
-                  <li>Verified handoff loaded: {handoffLoaded ? "yes" : "no"}</li>
+                  <li>IOSPACE file loaded: {handoffLoaded ? "yes" : "no"}</li>
                 </ul>
 
                 {createPasswordHints.length > 0 ? (
