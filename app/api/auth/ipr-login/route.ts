@@ -1361,6 +1361,10 @@ async function handleSetPassword(
   const tenantSlug =
     "ipr-" + scopeDigest;
 
+  const subscriptionId =
+    "HBCE-SUBSCRIPTION-" +
+    scopeDigest.toUpperCase();
+
   const evidence = JSON.stringify({
     source: "HBCE_IOSPACE_V1",
     consumptionId: authority.consumption_id,
@@ -1371,6 +1375,7 @@ async function handleSetPassword(
     tenantId,
     workspaceId,
     membershipId,
+    subscriptionId,
     scopeType: "PERSONAL_R_AND_D",
     runtimeActivation: false,
     legalCertification: false
@@ -1524,6 +1529,44 @@ async function handleSetPassword(
         if (membership.rows.length !== 1) {
           throw new Error("IOSPACE_MEMBERSHIP_CONFLICT");
         }
+
+        const subscription = await query(`
+          INSERT INTO subscriptions (
+            subscription_id,
+            tenant_id,
+            workspace_id,
+            tier,
+            status,
+            billing_mode,
+            evt_required,
+            opc_required,
+            audit_required,
+            model_usage_logging_required,
+            metadata,
+            legal_certification
+          )
+          VALUES (
+            $1,$2,$3,
+            'IPR','ACTIVE',
+            'INTERNAL_R_AND_D',
+            true,true,true,true,
+            $4::jsonb,false
+          )
+          ON CONFLICT DO NOTHING
+          RETURNING subscription_id
+        `, [
+          subscriptionId,
+          tenantId,
+          workspaceId,
+          evidence
+        ]);
+
+        if (subscription.rows.length !== 1) {
+          throw new Error(
+            "IOSPACE_SUBSCRIPTION_CONFLICT"
+          );
+        }
+
 
         const profile = await query(`
           INSERT INTO ipr_account_profiles (
