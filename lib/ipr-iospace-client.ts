@@ -47,6 +47,23 @@ export async function consumeIospaceHandoff(
     throw new Error("IOSPACE_HANDOFF_TOO_LARGE");
   }
 
+  const oidcToken = process.env.VERCEL_OIDC_TOKEN;
+
+  if (
+    process.env.VERCEL_ENV !== "preview" ||
+    !oidcToken ||
+    oidcToken.length < 64
+  ) {
+    throw new Error("IOSPACE_OIDC_NOT_AVAILABLE");
+  }
+
+  if (
+    url.hostname !==
+      "hbce-ipr-onboarding-h00tze4vz-manuels-projects-17e58d36.vercel.app"
+  ) {
+    throw new Error("IOSPACE_TRUSTED_DESTINATION_INVALID");
+  }
+
   const response = await fetch(
     new URL(
       "/api/internal/iospace/consume",
@@ -56,7 +73,8 @@ export async function consumeIospaceHandoff(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-hbce-iospace-secret": secret
+        "x-hbce-iospace-secret": secret,
+        "x-vercel-trusted-oidc-idp-token": oidcToken
       },
       body,
       cache: "no-store",
