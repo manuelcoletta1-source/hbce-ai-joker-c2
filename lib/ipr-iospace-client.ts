@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export async function consumeIospaceHandoff(
+async function requestIospaceHandoff(
   handoff: unknown
 ) {
   if (
@@ -82,6 +82,26 @@ export async function consumeIospaceHandoff(
       signal: AbortSignal.timeout(10000)
     }
   );
+
+  return response;
+}
+
+export async function probeIospaceTransport() {
+  const response = await requestIospaceHandoff({});
+  const result = await response.json();
+
+  return (
+    response.status === 403 &&
+    result.status === "IOSPACE_SIGNATURE_INVALID" &&
+    result.runtime_activation === false &&
+    result.legalCertification === false
+  );
+}
+
+export async function consumeIospaceHandoff(
+  handoff: unknown
+) {
+  const response = await requestIospaceHandoff(handoff);
 
   if (response.status !== 200) {
     throw new Error("IOSPACE_CONSUMPTION_DENIED");
