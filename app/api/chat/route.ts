@@ -3648,6 +3648,33 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     sessionId,
     accountProfile
   );
+  if (process.env.HBCE_IOSPACE_PREVIEW === "1") {
+    const isolated =
+      saasContext.source === "DATABASE_PROFILE" &&
+      saasContext.tenantId === accountProfile.tenantId &&
+      saasContext.workspaceId === accountProfile.workspaceId &&
+      saasContext.accountId === accountProfile.accountId &&
+      saasContext.tenantId.startsWith("HBCE-PERSONAL-") &&
+      saasContext.workspaceId.startsWith("HBCE-WORKSPACE-") &&
+      saasContext.tenantId !== HBCE_SELF_PILOT_TENANT_ID &&
+      saasContext.workspaceId !== HBCE_SELF_PILOT_WORKSPACE_ID &&
+      saasContext.subscriptionId !== HBCE_SELF_PILOT_SUBSCRIPTION_ID &&
+      saasContext.subscriptionId !== "NO_SUBSCRIPTION";
+
+    if (!isolated) {
+      return NextResponse.json({
+        ok: false,
+        reason: "IOSPACE_TENANT_SCOPE_DENIED",
+        legalCertification: false
+      }, {
+        status: 403,
+        headers: {
+          "Cache-Control": "no-store"
+        }
+      });
+    }
+  }
+
   const documentRecallRuntimeScope = resolveCyberneticDocumentRecallRuntimeScope({
     body,
     message,
