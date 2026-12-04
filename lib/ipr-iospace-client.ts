@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getVercelOidcToken } from "@vercel/oidc";
 
 async function requestIospaceHandoff(
   handoff: unknown
@@ -47,7 +48,17 @@ async function requestIospaceHandoff(
     throw new Error("IOSPACE_HANDOFF_TOO_LARGE");
   }
 
-  const oidcToken = process.env.VERCEL_OIDC_TOKEN;
+  if (process.env.VERCEL_ENV !== "preview") {
+    throw new Error("IOSPACE_NOT_AUTHORIZED");
+  }
+
+  let oidcToken: string;
+
+  try {
+    oidcToken = await getVercelOidcToken();
+  } catch {
+    throw new Error("IOSPACE_OIDC_NOT_AVAILABLE");
+  }
 
   if (
     process.env.VERCEL_ENV !== "preview" ||
