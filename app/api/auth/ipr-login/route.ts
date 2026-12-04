@@ -41,6 +41,10 @@ import {
   resolveIprAuthRateLimitClientIp
 } from "@/lib/ipr-auth-rate-limit-store";
 
+import {
+  consumeIospaceHandoff
+} from "@/lib/ipr-iospace-client";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -1208,16 +1212,295 @@ RETURNING human_ipr
 }
 
 async function handleSetPassword(
-  _req: NextRequest,
-  _body: JsonRecord,
-  _humanIpr: string,
-  _password: string
+  req: NextRequest,
+  body: JsonRecord,
+  humanIpr: string,
+  password: string
 ) {
-  return buildErrorResponse(
-    503,
-    "IPR_PASSWORD_ROTATION_DISABLED",
-    "Password rotation is temporarily disabled until server-verified recovery authority is enforced."
-  );
+  if (
+    process.env.HBCE_IOSPACE_PREVIEW !== "1" ||
+    process.env.VERCEL_ENV === "production"
+  ) {
+    return buildErrorResponse(
+      503,
+      "IPR_PASSWORD_ROTATION_DISABLED",
+      "IOSPACE account provisioning is not enabled."
+    );
+  }
+
+  if (
+    !/^IPR-[A-Z0-9]{12,80}$/.test(humanIpr) ||
+    !isRecord(body.iprHandoff) ||
+    !isRecord(body.iprHandoff.payload) ||
+    body.iprHandoff.payload.humanIpr !== humanIpr ||
+    body.iprHandoff.payload.protocol !==
+      "HBCE-IPR-IOSPACE-v1"
+  ) {
+    return buildErrorResponse(
+      403,
+      "IOSPACE_HANDOFF_REQUIRED",
+      "A matching IOSPACE handoff is required."
+    );
+  }
+
+  const clientIp =
+    resolveIprAuthRateLimitClientIp(req.headers);
+
+  if (!clientIp) {
+    return buildErrorResponse(
+      503,
+      "IPR_AUTH_RATE_LIMIT_UNAVAILABLE",
+      "Rate-limit context required."
+    );
+  }
+
+  const rateLimitStore =
+    getDefaultIprAuthRateLimitStore();
+
+  const rateLimit =
+    await rateLimitStore.inspectAsync({
+      humanIpr,
+      clientIp
+    });
+
+  if (rateLimit.blocked) {
+    return buildErrorResponse(
+      429,
+      "IPR_AUTHENTICATION_THROTTLED",
+      "Account provisioning temporarily unavailable."
+    );
+  }
+
+  if (
+    password.length > 256 ||
+    !evaluateIprPasswordPolicy(password).valid
+  ) {
+    return buildErrorResponse(
+      400,
+      "IPR_PASSWORD_POLICY_FAILED",
+      "Password policy requirements not satisfied."
+    );
+  }
+
+  const authStore = getDefaultIprAuthStore();
+  const accountStore = getDefaultIprAccountStore();
+
+  if (
+    await authStore.getCredentialAsync(humanIpr) ||
+    await accountStore.getProfileAsync(humanIpr)
+  ) {
+    return buildErrorResponse(
+      409,
+      "IPR_ACCOUNT_ALREADY_EXISTS",
+      "Existing accounts cannot be overwritten."
+    );
+  }
+
+  let authority;
+
+  try {
+    authority = await consumeIospaceHandoff(
+      body.iprHandoff
+    );
+  } catch {
+    await rateLimitStore.recordFailureAsync({
+      humanIpr,
+      clientIp
+    });
+
+    return buildErrorResponse(
+      403,
+      "IOSPACE_AUTHORITY_DENIED",
+      "A valid, unused IOSPACE handoff is required."
+    );
+  }
+
+  if (authority.human_ipr !== humanIpr) {
+    return buildErrorResponse(
+      403,
+      "IOSPACE_SUBJECT_MISMATCH",
+      "Subject binding failed."
+    );
+  }
+
+  const hashed = hashPasswordLocally(password);
+
+  const accountId =
+    "IPR-ACCOUNT-" +
+    createHash("sha256")
+      .update(humanIpr)
+      .digest("hex")
+      .slice(0, 24)
+      .toUpperCase();
+
+  const evidence = JSON.stringify({
+    source: "HBCE_IOSPACE_V1",
+    consumptionId: authority.consumption_id,
+    handoffId: authority.handoff_id,
+    certificate05Id: authority.certificate05_id,
+    certificate06Id: authority.certificate06_id,
+    handoffSha256: authority.payload_sha256,
+    runtimeActivation: false,
+    legalCertification: false
+  });
+
+  const transaction =
+    await withHbceDatabaseTransaction(
+      async ({ query }) => {
+
+        const subject = await query(`
+          INSERT INTO ipr_subjects (
+            human_ipr,
+            entity,
+            subject_kind,
+            status,
+            created_at,
+            updated_at,
+            last_seen_at,
+            metadata,
+            legal_certification
+          )
+          VALUES (
+            $1,$2,'BIOLOGICAL_SUBJECT','ACTIVE',
+            now(),now(),now(),$3::jsonb,false
+          )
+          ON CONFLICT (human_ipr) DO NOTHING
+          RETURNING human_ipr
+        `, [
+          humanIpr,
+          "HBCE IPR Subject " + humanIpr,
+          evidence
+        ]);
+
+        if (subject.rows.length !== 1) {
+          throw new Error("IPR_SUBJECT_CONFLICT");
+        }
+
+        const credential = await query(`
+          INSERT INTO ipr_auth_credentials (
+            human_ipr,
+            password_algorithm,
+            password_hash,
+            password_salt,
+            password_key_length,
+            password_created_at,
+            password_updated_at,
+            failed_attempts,
+            credential_payload,
+            legal_certification
+          )
+          VALUES (
+            $1,$2,$3,$4,$5,
+            now(),now(),0,$6::jsonb,false
+          )
+          ON CONFLICT (human_ipr) DO NOTHING
+          RETURNING human_ipr
+        `, [
+          humanIpr,
+          hashed.passwordAlgorithm,
+          hashed.passwordHash,
+          hashed.passwordSalt,
+          hashed.passwordKeyLength,
+          evidence
+        ]);
+
+        if (credential.rows.length !== 1) {
+          throw new Error("IPR_CREDENTIAL_CONFLICT");
+        }
+
+        const profile = await query(`
+          INSERT INTO ipr_account_profiles (
+            human_ipr,
+            tenant_id,
+            workspace_id,
+            account_id,
+            entity,
+            subject_kind,
+            certificate_id,
+            certificate_kind,
+            certificate_status,
+            certificate_scope,
+            certificate_hash,
+            access_decision,
+            access_scope,
+            identity_binding,
+            matrix_state,
+            semantic_memory_scope,
+            source,
+            handoff_hash,
+            created_at,
+            updated_at,
+            profile_payload,
+            legal_certification
+          )
+          VALUES (
+            $1,NULL,NULL,$2,$3,
+            'BIOLOGICAL_SUBJECT',
+            $4,'CERTIFICATE_05_OPERATIONAL',
+            'ACTIVE','[]'::jsonb,$5,
+            'ACCESS_DENIED',
+            'NO_ACCESS_SCOPE',
+            'IPR_ACCOUNT_AUTHENTICATED',
+            'MATRIX_LIMITED',
+            'RUNTIME_ONLY',
+            'HBCE_IOSPACE_V1',
+            $6,now(),now(),$7::jsonb,false
+          )
+          ON CONFLICT (human_ipr) DO NOTHING
+          RETURNING human_ipr
+        `, [
+          humanIpr,
+          accountId,
+          "HBCE IPR Subject " + humanIpr,
+          authority.certificate05_id,
+          body.iprHandoff &&
+            isRecord(body.iprHandoff) &&
+            isRecord(body.iprHandoff.payload)
+              ? body.iprHandoff.payload
+                  .certificate05Sha256
+              : null,
+          authority.payload_sha256,
+          evidence
+        ]);
+
+        if (profile.rows.length !== 1) {
+          throw new Error("IPR_PROFILE_CONFLICT");
+        }
+
+        return { humanIpr, accountId };
+      },
+      {
+        isolationLevel: "SERIALIZABLE",
+        readOnly: false,
+        statementTimeoutMs: 30000,
+        lockTimeoutMs: 10000
+      }
+    );
+
+  if (!transaction.ok) {
+    return buildErrorResponse(
+      503,
+      "IOSPACE_ACCOUNT_RECONCILIATION_REQUIRED",
+      "Account transaction not confirmed."
+    );
+  }
+
+  return NextResponse.json({
+    ok: true,
+    authenticated: false,
+    authorized: false,
+    accountCreated: true,
+    humanIpr,
+    accountId,
+    reason: "IOSPACE_ACCOUNT_CREATED_AUTHORITY_PENDING",
+    runtimeActivation: false,
+    legalCertification: false
+  }, {
+    status: 201,
+    headers: {
+      "Cache-Control": "no-store"
+    }
+  });
 }
 
 
