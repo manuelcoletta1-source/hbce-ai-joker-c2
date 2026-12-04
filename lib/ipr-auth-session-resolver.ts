@@ -1,3 +1,7 @@
+import {
+  verifyPersistentIospaceAuthority
+} from "./ipr-iospace-authority";
+
 import { createHash } from "node:crypto";
 
 import type { NextRequest } from "next/server";
@@ -800,6 +804,13 @@ function toPublicSessionOrNull(
 export function resolveIprAccountSessionFromRequest(
   req: NextRequest
 ): IprAccountSessionResolution {
+  if (process.env.HBCE_IOSPACE_PREVIEW === "1") {
+    return buildUnauthenticatedResolution({
+      reason: "SESSION_NOT_FOUND",
+      mode: "SYNC_PROCESS_FALLBACK"
+    });
+  }
+
   const token = req.cookies.get(IPR_AUTH_COOKIE_NAME)?.value || "";
 
   if (!token) {
@@ -852,7 +863,11 @@ async function verifySessionTokenWithAsyncRestore(
 
   try {
     return await authStore.verifySessionTokenAsync(token);
-  } catch {
+  } catch (error) {
+    if (process.env.HBCE_IOSPACE_PREVIEW === "1") {
+      throw error;
+    }
+
     return authStore.verifySessionToken(token);
   }
 }
@@ -894,6 +909,27 @@ export async function resolveIprAccountSessionFromRequestAsync(
       runtimeIpr: verification.session.runtimeIpr,
       profileLookup: profileLookup.diagnostic
     });
+  }
+
+  if (
+    process.env.HBCE_IOSPACE_PREVIEW === "1"
+  ) {
+    const profile = profileLookup.profile;
+
+    const authorityValid =
+      profile.humanIpr === verification.session.humanIpr &&
+      profileLookup.diagnostic.matchedMode ===
+        "ASYNC_DATABASE_RESTORE" &&
+      await verifyPersistentIospaceAuthority(
+        verification.session.humanIpr
+      );
+
+    if (!authorityValid) {
+      return buildUnauthenticatedResolution({
+        reason: "IPR_ACCOUNT_PROFILE_NOT_FOUND",
+        mode: "ASYNC_DATABASE_RESTORE"
+      });
+    }
   }
 
   return buildAuthenticatedResolution({
