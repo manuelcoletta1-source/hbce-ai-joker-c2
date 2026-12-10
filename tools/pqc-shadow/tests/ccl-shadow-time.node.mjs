@@ -477,3 +477,189 @@ test("R09 renewal proposal grants no authority", () => {
   assert.equal(r.opc, "NOT_ISSUED");
   assert.equal(r.release, "HOLD");
 });
+
+/* BCM longitudinal candidate qualification. */
+
+import {
+  AXES,
+  projectBcmLab,
+  projectCclLabForBcm
+} from "../src/bcm-shadow-projection.mjs";
+
+function bcmFixture() {
+  const scope = "HBCE-LAB-TENANT";
+  const ruleset = "BCM-V0.2-LAB-R1";
+
+  const evaluation_time =
+    "2026-12-10T12:00:00.000Z";
+
+  const inventory = Array.from(
+    {length: 5},
+    (_, i) => ({
+      id: "LAB-" + i,
+      axis: "NEUROLOOP"
+    })
+  );
+
+  return {
+    scope,
+    ruleset,
+    mode: "SYNTHETIC_LAB",
+    window_start:
+      "2026-12-01T00:00:00.000Z",
+    window_end: evaluation_time,
+    evaluation_time,
+    complete_axes: Object.fromEntries(
+      AXES.map(a => [a, true])
+    ),
+    inventory,
+    observations: inventory.map((u, i) => ({
+      ...u,
+      scope,
+      ruleset,
+      outcome: i === 4 ? "F" : "P",
+      evaluated_at: evaluation_time,
+      provenance: "SYNTHETIC_LAB",
+      evidence_ref: {
+        algorithm: "SHA-256",
+        value: hash(Buffer.from(u.id))
+      }
+    }))
+  };
+}
+
+const neuro = f =>
+  projectBcmLab(f).series.find(
+    s => s.axis === "NEUROLOOP"
+  );
+
+test("BCM01 six independent axes", () => {
+  const r = projectBcmLab(bcmFixture());
+
+  assert.equal(r.series.length, 6);
+  assert.equal(r.composite_score, null);
+});
+
+test("BCM02 exact synthetic P F U arithmetic", () => {
+  const r = neuro(bcmFixture());
+
+  assert.equal(r.N, 5);
+  assert.equal(r.P, 4);
+  assert.equal(r.F, 1);
+  assert.equal(r.U, 0);
+  assert.equal(r.coverage, 1);
+  assert.equal(r.laboratory_score, 0.8);
+});
+
+test("BCM03 missing evidence remains unknown", () => {
+  const f = bcmFixture();
+
+  f.observations.pop();
+
+  const r = neuro(f);
+
+  assert.equal(r.U, 1);
+  assert.equal(r.missing, 1);
+  assert.equal(r.coverage, 0.8);
+  assert.equal(r.laboratory_score, null);
+});
+
+test("BCM04 incomplete inventory returns N/D", () => {
+  const f = bcmFixture();
+
+  f.complete_axes.NEUROLOOP = false;
+
+  assert.equal(neuro(f).coverage, null);
+  assert.equal(neuro(f).laboratory_score, null);
+});
+
+test("BCM05 identical observations deduplicated", () => {
+  const f = bcmFixture();
+
+  f.observations.push({...f.observations[0]});
+
+  assert.equal(neuro(f).N, 5);
+  assert.equal(neuro(f).P, 4);
+});
+
+test("BCM06 conflicting observations rejected", () => {
+  const f = bcmFixture();
+
+  f.observations.push({
+    ...f.observations[0],
+    outcome: "F"
+  });
+
+  assert.throws(() => projectBcmLab(f),
+    /CONFLICTING_OBSERVATION/);
+});
+
+test("BCM07 foreign scope rejected", () => {
+  const f = bcmFixture();
+
+  f.observations[0].scope = "OTHER-TENANT";
+
+  assert.throws(() => projectBcmLab(f),
+    /OBSERVATION_SCOPE_INVALID/);
+});
+
+test("BCM08 incompatible ruleset rejected", () => {
+  const f = bcmFixture();
+
+  f.observations[0].ruleset = "OTHER";
+
+  assert.throws(() => projectBcmLab(f),
+    /OBSERVATION_SCOPE_INVALID/);
+});
+
+test("BCM09 absent evidence cannot count positive", () => {
+  const f = bcmFixture();
+
+  delete f.observations[0].evidence_ref;
+
+  assert.throws(() => projectBcmLab(f),
+    /EVIDENCE_REQUIRED/);
+});
+
+test("BCM10 UNEBDO retains punctual verdict", () => {
+  const f = bcmFixture();
+
+  f.inventory[0].axis = "UNEBDO";
+  f.observations[0].axis = "UNEBDO";
+
+  const r = projectBcmLab(f).series.find(
+    s => s.axis === "UNEBDO"
+  );
+
+  assert.equal(r.punctual_verdict, "P");
+  assert.equal(r.laboratory_score, null);
+  assert.equal(r.operationally_qualified, false);
+});
+
+test("BCM11 actual CCL lab proof never promotes authority", () => {
+  const f = continuityFixture();
+
+  const r = projectCclLabForBcm(
+    f.input, f.external
+  );
+
+  assert.deepEqual(r.evidence_ref, f.previous);
+  assert.equal(r.signature_verified_in_lab, true);
+  assert.equal(r.timestamp_verified_in_lab, true);
+  assert.equal(r.eligible_for_bcm_positive, false);
+  assert.equal(r.assessment, "U");
+  assert.equal(r.release, "HOLD");
+});
+
+test("BCM12 no operational or cognitive claims", () => {
+  const r = projectBcmLab(bcmFixture());
+
+  assert.equal(r.composite_score, null);
+  assert.equal(r.cognitive_superiority_proven, false);
+  assert.equal(r.authority, "NOT_VERIFIED");
+  assert.equal(r.operational_status, "BLOCKED");
+  assert.equal(r.persisted, false);
+  assert.equal(r.canonical_evt, "NOT_ISSUED");
+  assert.equal(r.opc, "NOT_ISSUED");
+  assert.equal(r.release, "HOLD");
+});
