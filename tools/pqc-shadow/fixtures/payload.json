@@ -1,0 +1,11 @@
+{
+  "record_class": "NON_CANONICAL_PQC_INTEGRATION_LAB",
+  "event_id": "SHADOW-EVT-PQC-0003",
+  "linked_opc": "NOT_ISSUED",
+  "execution_state": "NOT_DISPATCHED",
+  "human_authority": "NOT_VERIFIED",
+  "message": "Test Torino: prova post-quantum, città, 平和",
+  "quantity": 1.25,
+  "measurement": 0.000001,
+  "signature_purpose": "INTEGRITY_ONLY"
+}

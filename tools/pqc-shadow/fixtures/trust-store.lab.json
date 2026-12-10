@@ -1,0 +1,11 @@
+{
+  "profile_id": "HBCE-PQC-001-MLDSA65-SHADOW-V0.4-CANDIDATE",
+  "purpose": "SHADOW_LAB_ONLY",
+  "key_id": "sha256-spki:4218f3ed10b33692897f80d66546c64e3aac3f542893a6af2d694db4a69f810b",
+  "public_key_sha256": "4218f3ed10b33692897f80d66546c64e3aac3f542893a6af2d694db4a69f810b",
+  "algorithm": "ML-DSA-65",
+  "scope": "NON_CANONICAL_LAB",
+  "not_before": "2026-10-01T00:00:00+00:00",
+  "not_after": "2026-12-31T23:59:59+00:00",
+  "revoked_at": null
+}

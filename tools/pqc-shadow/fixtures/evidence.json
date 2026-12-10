@@ -1,0 +1,10 @@
+{
+  "profile_id": "HBCE-PQC-001-MLDSA65-SHADOW-V0.4-CANDIDATE",
+  "domain": "HBCE/PQC/SHADOW/ML-DSA-65/V0.4",
+  "baseline_commit": "e6ffbefbb491b8bc720dd3c926e2fb5cdc3dca90",
+  "event_ref": "SHADOW-EVT-PQC-0003",
+  "payload_sha256": "2df08c0a6b38c3c50dfbe119b9abab854387cf673cb5b605e1e83dea4a32bdbc",
+  "subject_ref": "LAB-ONLY-NON-AUTHORITATIVE",
+  "purpose": "SHADOW_LAB_ONLY",
+  "nonce_sha256": "05a9d97f1344a0d2f7c63274b08ac78e99a9572a40a2f8852f59591da191a2c4"
+}
